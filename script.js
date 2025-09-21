@@ -5,6 +5,7 @@ class RealEstateApp {
         this.properties = [];
         this.filteredProperties = [];
         this.currentContact = null;
+        this.apiBase = 'api/';
         this.init();
     }
 
@@ -14,19 +15,42 @@ class RealEstateApp {
         this.displayProperties();
         this.updateStats();
         this.setupNavigation();
+        this.updateNavigationForAuth();
     }
 
-    // Local Storage Management
-    saveProperties() {
-        localStorage.setItem('realEstateProperties', JSON.stringify(this.properties));
+    // Load properties from API
+    async loadProperties() {
+        try {
+            const response = await fetch(`${this.apiBase}get_properties.php`);
+            const result = await response.json();
+            
+            if (result.success) {
+                this.properties = result.data || [];
+                this.filteredProperties = [...this.properties];
+            } else {
+                console.error('Failed to load properties:', result.message);
+                // Fallback to local storage
+                this.loadPropertiesFromLocal();
+            }
+        } catch (error) {
+            console.error('Error loading properties:', error);
+            // Fallback to local storage
+            this.loadPropertiesFromLocal();
+        }
     }
 
-    loadProperties() {
+    // Fallback to local storage
+    loadPropertiesFromLocal() {
         const saved = localStorage.getItem('realEstateProperties');
         if (saved) {
             this.properties = JSON.parse(saved);
             this.filteredProperties = [...this.properties];
         }
+    }
+
+    // Save properties to local storage (fallback)
+    saveProperties() {
+        localStorage.setItem('realEstateProperties', JSON.stringify(this.properties));
     }
 
     // Property Management
@@ -44,23 +68,53 @@ class RealEstateApp {
         return property;
     }
 
-    searchProperties() {
-        const location = document.getElementById('location-search').value.toLowerCase();
+    async searchProperties() {
+        const location = document.getElementById('location-search').value;
         const type = document.getElementById('property-type-search').value;
-        const minPrice = parseFloat(document.getElementById('min-price').value) || 0;
-        const maxPrice = parseFloat(document.getElementById('max-price').value) || Infinity;
+        const minPrice = document.getElementById('min-price').value;
+        const maxPrice = document.getElementById('max-price').value;
 
-        this.filteredProperties = this.properties.filter(property => {
-            const matchesLocation = !location || 
-                property.location.toLowerCase().includes(location);
-            const matchesType = !type || property.propertyType === type;
-            const matchesPrice = property.price >= minPrice && property.price <= maxPrice;
+        // Build query parameters
+        const params = new URLSearchParams();
+        if (location) params.append('location', location);
+        if (type) params.append('property_type', type);
+        if (minPrice) params.append('min_price', minPrice);
+        if (maxPrice) params.append('max_price', maxPrice);
 
-            return matchesLocation && matchesType && matchesPrice;
-        });
+        try {
+            const response = await fetch(`${this.apiBase}get_properties.php?${params.toString()}`);
+            const result = await response.json();
+            
+            if (result.success) {
+                this.filteredProperties = result.data || [];
+            } else {
+                console.error('Search failed:', result.message);
+                // Fallback to client-side filtering
+                this.filterPropertiesLocally(location, type, minPrice, maxPrice);
+            }
+        } catch (error) {
+            console.error('Search error:', error);
+            // Fallback to client-side filtering
+            this.filterPropertiesLocally(location, type, minPrice, maxPrice);
+        }
 
         this.displayProperties();
         this.scrollToProperties();
+    }
+
+    // Fallback client-side filtering
+    filterPropertiesLocally(location, type, minPrice, maxPrice) {
+        const min = parseFloat(minPrice) || 0;
+        const max = parseFloat(maxPrice) || Infinity;
+
+        this.filteredProperties = this.properties.filter(property => {
+            const matchesLocation = !location || 
+                property.location.toLowerCase().includes(location.toLowerCase());
+            const matchesType = !type || property.propertyType === type;
+            const matchesPrice = property.price >= min && property.price <= max;
+
+            return matchesLocation && matchesType && matchesPrice;
+        });
     }
 
     // Display Functions
@@ -87,7 +141,7 @@ class RealEstateApp {
 
     createPropertyCard(property) {
         const features = property.features ? property.features.split(',').map(f => f.trim()) : [];
-        const imageUrl = property.imageUrl || '';
+        const imageUrl = property.imageUrl || property.image_url || '';
         const imageDisplay = imageUrl ? 
             `<img src="${imageUrl}" alt="${property.title}" onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';">
              <i class="fas fa-home" style="display: none;"></i>` :
@@ -97,8 +151,8 @@ class RealEstateApp {
             <div class="property-card fade-in">
                 <div class="property-image">
                     ${imageDisplay}
-                    <div class="property-type-badge type-${property.propertyType}">
-                        For ${property.propertyType === 'sale' ? 'Sale' : property.propertyType === 'rent' ? 'Rent' : 'Lease'}
+                    <div class="property-type-badge type-${property.propertyType || property.property_type}">
+                        For ${(property.propertyType || property.property_type) === 'sale' ? 'Sale' : (property.propertyType || property.property_type) === 'rent' ? 'Rent' : 'Lease'}
                     </div>
                 </div>
                 <div class="property-info">
@@ -108,7 +162,7 @@ class RealEstateApp {
                         ${property.location}
                     </p>
                     <div class="property-price">
-                        $${this.formatPrice(property.price)}${property.propertyType === 'rent' ? '/month' : property.propertyType === 'lease' ? '/month' : ''}
+                        $${this.formatPrice(property.price)}${(property.propertyType || property.property_type) === 'rent' ? '/month' : (property.propertyType || property.property_type) === 'lease' ? '/month' : ''}
                     </div>
                     ${this.createPropertyDetails(property)}
                     <p class="property-description">${this.truncateText(property.description, 100)}</p>
@@ -146,19 +200,23 @@ class RealEstateApp {
 
     // Contact Functions
     showContact(propertyId) {
-        const property = this.properties.find(p => p.id === propertyId);
+        const property = this.properties.find(p => p.id == propertyId);
         if (!property) return;
 
         this.currentContact = property;
         const modal = document.getElementById('contact-modal');
         const contactDetails = document.getElementById('contact-details');
 
+        const contactName = property.contactName || (property.first_name && property.last_name ? `${property.first_name} ${property.last_name}` : 'N/A');
+        const contactPhone = property.contactPhone || property.phone || 'N/A';
+        const contactEmail = property.contactEmail || property.email || 'N/A';
+
         contactDetails.innerHTML = `
             <div class="contact-info">
                 <h4>${property.title}</h4>
-                <p><i class="fas fa-user"></i> ${property.contactName}</p>
-                <p><i class="fas fa-phone"></i> ${property.contactPhone}</p>
-                <p><i class="fas fa-envelope"></i> ${property.contactEmail}</p>
+                <p><i class="fas fa-user"></i> ${contactName}</p>
+                <p><i class="fas fa-phone"></i> ${contactPhone}</p>
+                <p><i class="fas fa-envelope"></i> ${contactEmail}</p>
                 <p><i class="fas fa-dollar-sign"></i> $${this.formatPrice(property.price)}</p>
             </div>
         `;
@@ -173,16 +231,24 @@ class RealEstateApp {
     }
 
     callSeller() {
-        if (this.currentContact && this.currentContact.contactPhone) {
-            window.location.href = `tel:${this.currentContact.contactPhone}`;
+        if (this.currentContact) {
+            const phone = this.currentContact.contactPhone || this.currentContact.phone;
+            if (phone && phone !== 'N/A') {
+                window.location.href = `tel:${phone}`;
+            }
         }
     }
 
     emailSeller() {
-        if (this.currentContact && this.currentContact.contactEmail) {
-            const subject = encodeURIComponent(`Inquiry about: ${this.currentContact.title}`);
-            const body = encodeURIComponent(`Hi ${this.currentContact.contactName},\n\nI'm interested in your property: ${this.currentContact.title}\nLocation: ${this.currentContact.location}\nPrice: $${this.formatPrice(this.currentContact.price)}\n\nPlease contact me with more details.\n\nThank you!`);
-            window.location.href = `mailto:${this.currentContact.contactEmail}?subject=${subject}&body=${body}`;
+        if (this.currentContact) {
+            const email = this.currentContact.contactEmail || this.currentContact.email;
+            const name = this.currentContact.contactName || (this.currentContact.first_name && this.currentContact.last_name ? `${this.currentContact.first_name} ${this.currentContact.last_name}` : 'Seller');
+            
+            if (email && email !== 'N/A') {
+                const subject = encodeURIComponent(`Inquiry about: ${this.currentContact.title}`);
+                const body = encodeURIComponent(`Hi ${name},\n\nI'm interested in your property: ${this.currentContact.title}\nLocation: ${this.currentContact.location}\nPrice: $${this.formatPrice(this.currentContact.price)}\n\nPlease contact me with more details.\n\nThank you!`);
+                window.location.href = `mailto:${email}?subject=${subject}&body=${body}`;
+            }
         }
     }
 
@@ -380,15 +446,72 @@ class RealEstateApp {
 
         const stats = this.properties.reduce((acc, property) => {
             acc.total++;
-            if (property.propertyType === 'sale') acc.forSale++;
-            else if (property.propertyType === 'rent') acc.forRent++;
-            else if (property.propertyType === 'lease') acc.forRent++; // Count lease as rent for stats
+            const propType = property.propertyType || property.property_type;
+            if (propType === 'sale') acc.forSale++;
+            else if (propType === 'rent') acc.forRent++;
+            else if (propType === 'lease') acc.forRent++; // Count lease as rent for stats
             return acc;
         }, { total: 0, forSale: 0, forRent: 0 });
 
         if (totalElement) totalElement.textContent = stats.total;
         if (forSaleElement) forSaleElement.textContent = stats.forSale;
         if (forRentElement) forRentElement.textContent = stats.forRent;
+    }
+
+    // Update navigation for authentication
+    updateNavigationForAuth() {
+        const navMenu = document.querySelector('.nav-menu');
+        if (!navMenu) return;
+
+        // Check if user is logged in
+        const isLoggedIn = localStorage.getItem('auth_token') !== null;
+        const userData = localStorage.getItem('user_data');
+        const user = userData ? JSON.parse(userData) : null;
+
+        // Remove existing auth links
+        const existingAuthLinks = navMenu.querySelectorAll('.auth-link');
+        existingAuthLinks.forEach(link => link.remove());
+
+        if (isLoggedIn && user) {
+            // Add dashboard and logout links
+            const dashboardLink = document.createElement('a');
+            dashboardLink.href = 'dashboard.html';
+            dashboardLink.className = 'nav-link auth-link';
+            dashboardLink.innerHTML = '<i class="fas fa-tachometer-alt"></i> Dashboard';
+            navMenu.appendChild(dashboardLink);
+
+            const logoutLink = document.createElement('a');
+            logoutLink.href = '#';
+            logoutLink.className = 'nav-link auth-link';
+            logoutLink.innerHTML = '<i class="fas fa-sign-out-alt"></i> Logout';
+            logoutLink.onclick = (e) => {
+                e.preventDefault();
+                localStorage.removeItem('auth_token');
+                localStorage.removeItem('user_data');
+                window.location.reload();
+            };
+            navMenu.appendChild(logoutLink);
+
+            // Update add property link to go to dashboard
+            const addPropertyLink = navMenu.querySelector('a[href="#add-property"]');
+            if (addPropertyLink) {
+                addPropertyLink.href = 'dashboard.html';
+                addPropertyLink.innerHTML = '<i class="fas fa-plus"></i> Add Property';
+            }
+        } else {
+            // Add login and register links
+            const loginLink = document.createElement('a');
+            loginLink.href = 'login.html';
+            loginLink.className = 'nav-link auth-link';
+            loginLink.innerHTML = '<i class="fas fa-sign-in-alt"></i> Login';
+            navMenu.appendChild(loginLink);
+
+            const registerLink = document.createElement('a');
+            registerLink.href = 'register.html';
+            registerLink.className = 'nav-link auth-link';
+            registerLink.innerHTML = '<i class="fas fa-user-plus"></i> Register';
+            navMenu.appendChild(registerLink);
+        }
     }
 
     // Public methods for global access
